@@ -118,7 +118,8 @@ outputs:
     description: "Build status (success or failure)"
     value: ${{ steps.build-status.outputs.status }}
 
-# Define the runs configuration
+# Define the runs configuration. Every bash step runs scripts/golang-build.sh, which reads its
+# inputs from INPUT_* environment variables; see docs/design/build.md.
 runs:
   using: "composite"
   steps:
@@ -128,41 +129,16 @@ runs:
       if: inputs.run-codegen == 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
-      run: |
-        if [ ! -d proto ]; then
-          echo "No proto/ directory — skipping gRPC codegen"
-          exit 0
-        fi
-        echo "::group::Generating gRPC bindings"
-        # Self-sufficient: golang-setup installs these when it sees proto/, but this action must
-        # also work on its own, so install whatever is missing rather than assuming a sibling ran.
-        if ! command -v protoc >/dev/null 2>&1; then
-          sudo apt-get update && sudo apt-get install -y protobuf-compiler
-        fi
-        if ! command -v protoc-gen-go >/dev/null 2>&1; then
-          go install google.golang.org/protobuf/cmd/protoc-gen-go@${{ inputs.protoc-gen-go-version }}
-        fi
-        if ! command -v protoc-gen-go-grpc >/dev/null 2>&1; then
-          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@${{ inputs.protoc-gen-go-grpc-version }}
-        fi
-        mkdir -p gen
-        protoc -I proto \
-          --go_out=gen --go_opt=paths=source_relative \
-          --go-grpc_out=gen --go-grpc_opt=paths=source_relative \
-          $(find proto -name '*.proto')
-        echo "::endgroup::"
+      env:
+        INPUT_PROTOC_GEN_GO_VERSION: ${{ inputs.protoc-gen-go-version }}
+        INPUT_PROTOC_GEN_GO_GRPC_VERSION: ${{ inputs.protoc-gen-go-grpc-version }}
+      run: bash "${GITHUB_ACTION_PATH}/scripts/golang-build.sh" protoc
 
     - name: Tidy modules
       if: inputs.run-tidy == 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
-      run: |
-        echo "::group::go mod tidy"
-        go mod tidy || {
-          echo "::error::go mod tidy failed. Please check the logs above for errors."
-          exit 1
-        }
-        echo "::endgroup::"
+      run: bash "${GITHUB_ACTION_PATH}/scripts/golang-build.sh" tidy
 
     # gqlgen runs AFTER tidy, unlike protoc: it is a Go tool invoked through `go run`, so its own
     # dependency has to be resolvable first. A second tidy picks up what the generated code imports.
@@ -170,97 +146,58 @@ runs:
       if: inputs.run-codegen == 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
-      run: |
-        if [ ! -f gqlgen.yml ]; then
-          echo "No gqlgen.yml — skipping GraphQL codegen"
-          exit 0
-        fi
-        echo "::group::Generating GraphQL server"
-        go run github.com/99designs/gqlgen generate
-        go mod tidy
-        echo "::endgroup::"
+      run: bash "${GITHUB_ACTION_PATH}/scripts/golang-build.sh" gqlgen
 
     - name: Format Check
       if: inputs.run-format-check == 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
-      run: |
-        echo "::group::Running Format Check"
-        CMD="${{ inputs.format-command }}"
-        echo "Running command: $CMD"
-        # gofmt reports misformatted files on stdout and still exits 0, so the OUTPUT is the verdict.
-        UNFORMATTED="$($CMD)"
-        if [ -n "$UNFORMATTED" ]; then
-          echo "::error::Format check failed. Run 'gofmt -w .' to fix these files:"
-          echo "$UNFORMATTED"
-          exit 1
-        fi
-        echo "All files are formatted."
-        echo "::endgroup::"
+      env:
+        INPUT_FORMAT_COMMAND: ${{ inputs.format-command }}
+      run: bash "${GITHUB_ACTION_PATH}/scripts/golang-build.sh" format
 
     - name: Vet
       if: inputs.run-vet == 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
-      run: |
-        echo "::group::Running Vet"
-        CMD="${{ inputs.vet-command }} ${{ inputs.vet-args }}"
-        echo "Running command: $CMD"
-        $CMD || {
-          echo "::error::go vet failed. Please check the logs above for errors."
-          exit 1
-        }
-        echo "::endgroup::"
+      env:
+        INPUT_VET_COMMAND: ${{ inputs.vet-command }}
+        INPUT_VET_ARGS: ${{ inputs.vet-args }}
+      run: bash "${GITHUB_ACTION_PATH}/scripts/golang-build.sh" vet
 
     - name: Install golangci-lint
       if: inputs.run-lint == 'true'
       shell: bash
-      run: |
-        echo "::group::Installing golangci-lint"
-        go install github.com/golangci/golangci-lint/cmd/golangci-lint@${{ inputs.golangci-lint-version }}
-        echo "::endgroup::"
+      env:
+        INPUT_GOLANGCI_LINT_VERSION: ${{ inputs.golangci-lint-version }}
+      run: bash "${GITHUB_ACTION_PATH}/scripts/golang-build.sh" lint-install
 
     - name: Lint
       if: inputs.run-lint == 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
-      run: |
-        echo "::group::Running Lint"
-        CMD="${{ inputs.lint-command }} ${{ inputs.lint-args }}"
-        echo "Running command: $CMD"
-        $CMD || {
-          echo "::error::Linting failed. Please check the logs above for errors."
-          exit 1
-        }
-        echo "::endgroup::"
+      env:
+        INPUT_LINT_COMMAND: ${{ inputs.lint-command }}
+        INPUT_LINT_ARGS: ${{ inputs.lint-args }}
+      run: bash "${GITHUB_ACTION_PATH}/scripts/golang-build.sh" lint
 
     - name: Build
       if: inputs.run-build == 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
-      run: |
-        echo "::group::Running Build"
-        CMD="${{ inputs.build-command }} ${{ inputs.build-args }}"
-        echo "Running command: $CMD"
-        $CMD || {
-          echo "::error::Build failed. Please check the logs above for errors."
-          exit 1
-        }
-        echo "::endgroup::"
+      env:
+        INPUT_BUILD_COMMAND: ${{ inputs.build-command }}
+        INPUT_BUILD_ARGS: ${{ inputs.build-args }}
+      run: bash "${GITHUB_ACTION_PATH}/scripts/golang-build.sh" build
 
     - name: Test
       if: inputs.run-test == 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
-      run: |
-        echo "::group::Running Tests"
-        CMD="${{ inputs.test-command }} ${{ inputs.test-args }}"
-        echo "Running command: $CMD"
-        $CMD || {
-          echo "::error::Tests failed. Please check the logs above for errors."
-          exit 1
-        }
-        echo "::endgroup::"
+      env:
+        INPUT_TEST_COMMAND: ${{ inputs.test-command }}
+        INPUT_TEST_ARGS: ${{ inputs.test-args }}
+      run: bash "${GITHUB_ACTION_PATH}/scripts/golang-build.sh" test
 
     - name: Archive code coverage results
       if: inputs.archive-coverage == 'true' && inputs.run-test == 'true'
@@ -273,12 +210,9 @@ runs:
       id: build-status
       if: always()
       shell: bash
-      run: |
-        if [ "${{ job.status }}" == "success" ]; then
-          echo "status=success" >> $GITHUB_OUTPUT
-        else
-          echo "status=failure" >> $GITHUB_OUTPUT
-        fi
+      env:
+        JOB_STATUS: ${{ job.status }}
+      run: bash "${GITHUB_ACTION_PATH}/scripts/golang-build.sh" status
 
 # Define the branding for the action in the GitHub Marketplace
 branding:
